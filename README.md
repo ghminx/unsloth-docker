@@ -1,23 +1,18 @@
-# Unsloth Docker
+# LLM 훈련 속도를 높이고 VRAM 사용량을 줄이는 Unsloth 라이브러리 활용법
 
-A Dockerfile for Unsloth.ai
+LLM(대형 언어 모델) 훈련은 GPU의 가용 VRAM과 시간 같은 자원에 의해 제한될 수 있습니다. [Unsloth](https://github.com/unslothai/unsloth)는 훈련 속도를 향상시키고 메모리 사용량을 줄이는 데 도움을 주는 라이브러리입니다. [벤치마크](https://github.com/unslothai/unsloth?tab=readme-ov-file#-performance-benchmarking) 결과에 따르면 최대 2배 빠른 속도로, 최대 80% 적은 메모리를 사용하여 훈련할 수 있습니다.
 
-## Intro
+다음 예제는 Unsloth를 사용하여 모델을 훈련하는 최소한의 코드와, Docker 환경에서 이를 실행할 수 있도록 구성한 Dockerfile을 제공합니다.
 
-Training LLMs is oftern limited by the available VRAM of your GPU or other resources like time. [Unsloth](https://github.com/unslothai/unsloth) is a great library that helps you train LLMs faster and with less memory. Based on their [benchmarks](https://github.com/unslothai/unsloth?tab=readme-ov-file#-performance-benchmarking) up to 2x faster and with up to 80% less memory.
-
-The following examples shows a minimum **training code example** and a **Dockerfile** you can use in your environment to get started training your models faster.
-
-## Prerequisites
-
+## 사전 요구 사항
 - Docker / Podman
 
-### Example: Minimum Trainer Code for Unsloth
+## Unsloth 최소 훈련 코드 예제
 
-The following example shows how to fine-tune your model with Unsloth. The code is put together based on the examples provided on [Unsloth Github](https://github.com/unslothai/unsloth).
+아래는 Unsloth를 사용하여 모델을 미세 조정하는 코드 예제입니다. 해당 코드는 [Unsloth GitHub](https://github.com/unslothai/unsloth)에서 제공하는 예제를 기반으로 작성되었습니다.
 
-```Python
-# file: unsloth_trainer.py
+```python
+# 파일명: unsloth_trainer.py
 import os
 import torch
 
@@ -26,31 +21,26 @@ from trl import SFTTrainer, DataCollatorForCompletionOnlyLM
 from datasets import Dataset, load_from_disk
 from unsloth import FastLanguageModel
 
-MODEL_ID = "unsloth/gemma-7b-bnb-4bit" # Quantized models from unsloth for faster downloading
+MODEL_ID = "unsloth/gemma-7b-bnb-4bit" # Unsloth에서 제공하는 양자화된 모델 사용
 TRAINING_DATA_PATH = "path/to/training-dataset"
 OUTPUT_DATA_PATH = "path/where/model/is/stored"
 NUM_EPOCHS = 1
 
-# Load model
+# 모델 로드
 model, tokenizer = FastLanguageModel.from_pretrained(
     model_name=MODEL_ID,
-    max_seq_length=2048, # adjust to your sequence length
+    max_seq_length=2048, # 시퀀스 길이 조정 가능
     dtype=None,
     load_in_4bit=True,
 )
 
-# Do model patching and add fast LoRA weights
+# 모델 패치 및 LoRA 가중치 추가
 model = FastLanguageModel.get_peft_model(
     model,
     r=16,
     target_modules=[
-        "q_proj",
-        "k_proj",
-        "v_proj",
-        "o_proj",
-        "gate_proj",
-        "up_proj",
-        "down_proj",
+        "q_proj", "k_proj", "v_proj", "o_proj",
+        "gate_proj", "up_proj", "down_proj",
     ],
     lora_alpha=32,
     lora_dropout=0,
@@ -61,7 +51,12 @@ model = FastLanguageModel.get_peft_model(
     loftq_config=None,
 )
 
-dataset = ds.load_from_disk(TRAINING_DATA_PATH)
+dataset = load_from_disk(TRAINING_DATA_PATH)
+
+data_collator = DataCollatorForCompletionOnlyLM()
+
+def format_prompts_func(example):
+    return example["text"]
 
 sft_trainer = SFTTrainer(
     model=model,
@@ -69,9 +64,9 @@ sft_trainer = SFTTrainer(
     train_dataset=dataset,
     data_collator=data_collator,
     formatting_func=format_prompts_func,
-    max_seq_length=max_seq_length,
+    max_seq_length=2048,
     dataset_num_proc=2,
-    packing=False, 
+    packing=False,
     args=TrainingArguments(
         gradient_accumulation_steps=4,
         auto_find_batch_size=True,
@@ -90,92 +85,66 @@ sft_trainer = SFTTrainer(
 )
 sft_trainer.train()
 
-try:
-    model.save_pretrained_merged(
-        os.path.join(OUTPUT_DATA_PATH, "model-16bit"),
-        tokenizer,
-        save_method="merged_16bit",
-    )
-except Exception as e:
-    print("Error saving merged_16bit model")
-    print(e)
-
-try:
-    # Merge to 4bit
-    model.save_pretrained_merged(
-        os.path.join(OUTPUT_DATA_PATH, "model-4bit"),
-        tokenizer,
-        save_method="merged_4bit",
-    )
-except Exception as e:
-    print("Error saving merged_4bit model")
-    print(e)
-
-
-try:
-    # Just LoRA adapters
-    model.save_pretrained_merged(
-        os.path.join(OUTPUT_DATA_PATH, "model-lora"),
-        tokenizer,
-        save_method="lora",
-    )
-except Exception as e:
-    print("Error saving lora model")
-    print(e)
-
+# 모델 저장
+for save_type in ["merged_16bit", "merged_4bit", "lora"]:
+    try:
+        model.save_pretrained_merged(
+            os.path.join(OUTPUT_DATA_PATH, f"model-{save_type}"),
+            tokenizer,
+            save_method=save_type,
+        )
+    except Exception as e:
+        print(f"{save_type} 모델 저장 중 오류 발생: {e}")
 ```
 
-### Example: Dockerfile for Unsloth
+## Unsloth Docker 환경 구성
 
-This Dockerfile uses the NVIDIA CUDA base image to provide a stable foundation. If you wanto to run this on Red Hat OpenShift please remember to add the non-priveleged user accordingly.
+아래 Dockerfile은 NVIDIA CUDA 기반 이미지를 사용하여 안정적인 실행 환경을 제공합니다. Red Hat OpenShift에서 실행하려면 비특권(non-privileged) 사용자를 추가해야 합니다.
 
 ```Dockerfile
-# Start from the NVIDIA CUDA base image
+# NVIDIA CUDA 기반 이미지 사용
 FROM nvidia/cuda:12.1.0-base-ubuntu22.04
 
-# Set a fixed model cache directory.
+# 모델 캐시 디렉토리 설정
 ENV TORCH_HOME=/root/.cache/torch
 
-# Install Python and necessary packages
+# 필수 패키지 설치
 RUN apt-get update && apt-get install -y --no-install-recommends \
     wget build-essential python3.10 python3-pip python3.10-dev \
     git \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
-# Update pip and setuptools
+# pip 및 setuptools 업데이트
 RUN python3.10 -m pip install --upgrade pip setuptools wheel
 
-# Install miniconda
+# Miniconda 설치
 ENV CONDA_DIR /opt/conda
 RUN wget --quiet https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh -O ~/miniconda.sh && \
     /bin/bash ~/miniconda.sh -b -p /opt/conda
 
 ENV PATH=$CONDA_DIR/bin:$PATH
 
-# Install PyTorch with CUDA 12.1 support and other essential packages
-# Use a dedicated conda env 
+# PyTorch 및 기타 필수 패키지 설치 (CUDA 12.1 지원)
 RUN conda create --name unsloth_env python=3.10
 RUN echo "source activate unsloth_env" > ~/.bashrc
 ENV PATH /opt/conda/envs/unsloth_env/bin:$PATH
 
-# As described in the Unsloth.ai Github
 RUN conda install -n unsloth_env -y pytorch-cuda=12.1 pytorch cudatoolkit xformers -c pytorch -c nvidia -c xformers
 RUN pip install "unsloth[colab-new] @ git+https://github.com/unslothai/unsloth.git"
 RUN pip install matplotlib
 RUN pip install --no-deps trl peft accelerate bitsandbytes
 RUN pip install autoawq
 
-# Copy the fine-tuning script into the container
-COPY ./unsloth_trainer.py /trainer/unsloth.trainer.py
+# 훈련 스크립트 복사
+COPY ./unsloth_trainer.py /trainer/unsloth_trainer.py
 
 WORKDIR /trainer
 
-# endless running task to avoid container to be stopped
+# 컨테이너 유지용 무한 실행 명령
 CMD [ "/bin/sh" , "-c", "tail -f /dev/null" ]
 ```
 
-## Further information
+## 추가 정보
+이 샘플 코드 및 Dockerfile은 [Github](https://github.com/eightBEC/unsloth-docker/tree/main)에서도 확인할 수 있습니다. 보다 자세한 정보는 [Unsloth GitHub](https://github.com/unslothai/unsloth)에서 최신 업데이트와 모델 정보를 참고하세요. Unsloth는 빠르게 발전하는 라이브러리입니다.
 
-The sample python and Dockerfiles can also be found on my [Github](https://github.com/eightBEC/unsloth-docker/tree/main).
-For those of you interested in diving deeper, please refer to the [Unsloth Github](https://github.com/unslothai/unsloth) for the latest updates, models, etc. - This library is developing balzingly fast.
